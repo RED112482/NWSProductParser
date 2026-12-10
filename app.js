@@ -17,9 +17,9 @@ function parsePolygons(text,prefix){
  const actions=[...new Set(codes.map(m=>m[1]))];
  const lines=segment.split("\n");
  for(let i=0;i<lines.length;i++){
- const m=lines[i].match(/^\s*LAT\.\.\.LON\s+(.*)$/i);if(!m)continue;
- let tokens=m[1].trim().split(/\s+/);
- while(i+1<lines.length&&/^\s+\d{4,5}(?:\s+\d{4,5})+\s*$/.test(lines[i+1]))tokens.push(...lines[++i].trim().split(/\s+/));
+ const m=lines[i].match(/^\s*LAT\s*\.{3}\s*LON\s*(.*)$/i);if(!m)continue;
+ let tokens=m[1].trim()?m[1].trim().split(/\s+/):[];
+ while(i+1<lines.length&&/^\s*\d{4,5}(?:\s+\d{4,5})+\s*$/.test(lines[i+1]))tokens.push(...lines[++i].trim().split(/\s+/));
  if(tokens.length<6||tokens.length%2||tokens.some(t=>!/^\d{4,5}$/.test(t)))continue;
  const points=[];
  for(let j=0;j<tokens.length;j+=2){
@@ -48,13 +48,13 @@ function showGeographicMap(r,polys){
  if(!warningMap){
  warningMap=L.map(target,{scrollWheelZoom:false}).setView([30.7,-88],7);
  const street=L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
- const light=L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'});
- warningTiles=light.addTo(warningMap);
+ const light=L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,attribution:"Tiles &copy; Esri and contributors"});
+ warningTiles=street.addTo(warningMap);
  for(const tiles of [street,light]){
- tiles.on("tileerror",()=>{message.textContent="Some background tiles could not load. Polygon coordinates remain visible; try the other basemap.";});
+ tiles.on("tileerror",()=>{if(!warningMap.hasLayer(tiles))return; message.textContent="Background tiles could not load. Try the other basemap or use the coordinate sketch below.";svg.hidden=false;});
  }
- warningMap.on("baselayerchange",()=>{message.textContent="";});
- L.control.layers({"Light map":light,"Street map":street},null,{position:"topright"}).addTo(warningMap);
+ warningMap.on("baselayerchange",()=>{message.textContent="";svg.hidden=true;});
+ L.control.layers({"Street map (OpenStreetMap)":street,"Topographic map (Esri)":light},null,{position:"topright"}).addTo(warningMap);
  L.control.scale({imperial:true,metric:true}).addTo(warningMap);
  warningLayers=L.featureGroup().addTo(warningMap);
  $("recenterMap").onclick=()=>{if(warningLayers.getLayers().length)warningMap.fitBounds(warningLayers.getBounds(),{padding:[30,30],maxZoom:13});};
@@ -75,11 +75,12 @@ function showGeographicMap(r,polys){
 }
 
 function plotWarning(r){
- const wrap=$("mapWrap"),svg=$("mapSvg");wrap.hidden=!warningTab;svg.replaceChildren();
- if(!warningTab){if(warningLayers)warningLayers.clearLayers();return;}
+ const wrap=$("mapWrap"),svg=$("mapSvg");wrap.hidden=!warningTab||!r;svg.replaceChildren();
+ if(!warningTab||!r){if(warningLayers)warningLayers.clearLayers();return;}
  const polys=r?parsePolygons(r.text,r.product.slice(0,3)):[];
  $("mapMeta").textContent=polys.length?polys.map(p=>p.hazard+" · "+(p.actions.join("/")||"Unknown action")+" · "+p.points.length+" vertices").join(" | "):"No LAT...LON polygon in this product.";
- if(showGeographicMap(r,polys))return;
+ const mapped=showGeographicMap(r,polys);
+ svg.hidden=mapped||!polys.length;
  if(!polys.length)return;
  const pts=polys.flatMap(p=>p.points),lat0=(Math.min(...pts.map(p=>p[0]))+Math.max(...pts.map(p=>p[0])))/2,cos=Math.max(.05,Math.cos(lat0*Math.PI/180));
  const xs=pts.map(p=>p[1]*cos),ys=pts.map(p=>p[0]),xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
