@@ -3,6 +3,40 @@ const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOStr
 $("start").value=iso(Date.now()-6*day);$("end").value=iso(Date.now());$("start").max=$("end").max=iso(Date.now());
 let results=[],controller=null;
 const labels=new Set("UPDATE|SYNOPSIS|NEAR TERM|SHORT TERM|LONG TERM|AVIATION|MARINE|HYDROLOGY|FIRE WEATHER|DISCUSSION|BEACH|CLIMATE|FORECAST|TROPICAL|KEY MESSAGES|PUBLIC|SHORT/LONG TERM|NEAR/SHORT TERM|MESOSCALE|PREV DISCUSSION".split("|"));
+
+let warningTab=false;
+const warningTypes=["TOR","SVR","FFW","SMW","FLW"];
+function sectionName(s){return s.trim().toUpperCase().replace(/\s+/g," ");}
+function sectionBodies(text){
+ const heads=[...text.matchAll(/^[ \t]*\.([A-Z][A-Z0-9 /&()-]{1,65})\.{3,}[ \t]*$/gmi)];
+ return heads.map((h,i)=>({name:sectionName(h[1]),text:text.slice(h.index,heads[i+1]?.index??text.length).split(/^[ \t]*(?:&&|\$\$)[ \t]*$/m)[0].trim()}));
+}
+function warningCredits(text){
+ const out=[];
+ for(const segment of text.split(/^[ \t]*\$\$[ \t]*$/m).slice(1)){
+ const lines=segment.split("\n").map(l=>l.trim()).filter(Boolean);
+ for(const line of lines.slice(0,3)){
+ if(/^(?:NNNN|\d{3})$/.test(line))continue;
+ const m=line.match(/^\/?((?:[A-Z]{2,5}|\d{1,2}|[A-Z][a-z]{2,30})(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,2}|[A-Z][a-z]{2,30}))*)\/?$/);
+ if(m&&!/^(?:LAT|LON|UTC|NNNN|NONE|END|TOR|SVR|FFW|SMW|FLW)$/.test(m[1]))out.push(["WARNING",m[1]]);
+ break;
+ }}
+ return out;
+}
+function vtecActions(text){return [...new Set([...text.matchAll(/\/[OTEX]\.([A-Z]{3})\.[A-Z]{4}\.[A-Z]{2}\.[A-Z]\.\d{4}\./g)].map(m=>m[1]))];}
+function setTab(w){
+ if(controller)return;warningTab=w;
+ $("afdTab").setAttribute("aria-pressed",String(!w));$("warnTab").setAttribute("aria-pressed",String(w));
+ $("afdTab").style.background=w?"":"var(--accent)";$("afdTab").style.color=w?"":"white";
+ $("warnTab").style.background=w?"var(--accent)":"";$("warnTab").style.color=w?"white":"";
+ $("productLabel").hidden=w;$("warningLabel").hidden=!w;$("sectionLabel").hidden=w||$("product").value!=="AFD";
+ $("breakdownTitle").textContent=w?"Matches by warning product":"Matches by section";
+ results=[];render();$("scanned").textContent=$("unsigned").textContent="—";$("status").textContent="Select search settings to begin."; $("fallback").hidden=true;
+}
+for(const n of labels){const o=document.createElement("option");o.value=n;o.textContent=n;$("sectionFilter").append(o);}
+$("afdTab").onclick=()=>setTab(false);$("warnTab").onclick=()=>setTab(true);
+$("product").onchange=()=>{$("sectionLabel").hidden=$("product").value!=="AFD";};
+
 function signatures(text){
  const found=[], add=(section,credit)=>{section=section.trim().toUpperCase();credit=credit.trim();if(credit&&!found.some(c=>c[0]===section&&c[1]===credit))found.push([section,credit]);};
  for(const line of text.split("\n").slice(-40)){
@@ -31,22 +65,46 @@ if(!text.split("\n").some(l=>l.trim()===pil))return [];
 const s=h[1],d=+s.slice(0,2),hh=+s.slice(2,4),mm=+s.slice(4,6);if(hh>23||mm>59)return [];
 const dates=[];for(let t=from;t<to;t+=day)if(new Date(t).getUTCDate()===d)dates.push(t);
 if(dates.length>1){const m=text.match(/\b(?:MON|TUE|WED|THU|FRI|SAT|SUN)\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(\d{1,2})\s+(\d{4})\b/i);if(!m)return [];const target=Date.parse(m[1]+" "+m[2]+" "+m[3]+" UTC");dates.sort((a,b)=>Math.abs(a-target)-Math.abs(b-target));}
-if(!dates.length)return [];return [{issued:new Date(dates[0]+hh*3600000+mm*60000).toISOString(),product:pil,text,credits:signatures(text)}];});}
+if(!dates.length)return [];return [{issued:new Date(dates[0]+hh*3600000+mm*60000).toISOString(),product:pil,text,credits:pil.startsWith("AFD")?signatures(text):warningCredits(text),bodies:pil.startsWith("AFD")?sectionBodies(text):[],actions:vtecActions(text)}];});}
 function archiveUrl(pil,a,b){return "https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py?"+new URLSearchParams({fmt:"text",pil,limit:"9999",sdate:iso(a),edate:iso(b)});}
-function render(){$("count").textContent=results.length;$("rows").replaceChildren();for(const r of results){const tr=document.createElement("tr");for(const value of [r.issued.replace("T"," ").slice(0,16),r.product,r.sections,r.credits.map(c=>c.join("...")).join("; ")]){const td=document.createElement("td");td.textContent=value;tr.append(td);}const td=document.createElement("td"),b=document.createElement("button");b.textContent="View";b.onclick=()=>{$("viewer").textContent=r.text;$("viewer").scrollIntoView({block:"nearest"});};td.append(b);tr.append(td);$("rows").append(tr);}$("csv").disabled=$("json").disabled=!results.length;$("viewer").textContent=results[0]?.text??"No matching products.";}
+function render(){
+ $("count").textContent=results.length;$("rows").replaceChildren();
+ const counts=new Map();
+ for(const r of results){
+ const keys=warningTab?[r.product.slice(0,3)]:[...new Set(r.matched.map(c=>c[0]))];
+ for(const k of keys)counts.set(k,(counts.get(k)||0)+1);
+ const tr=document.createElement("tr");
+ for(const value of [r.issued.replace("T"," ").slice(0,16),r.product,r.sections,r.credits.map(c=>c.join("...")).join("; ")]){
+ const td=document.createElement("td");td.textContent=value;tr.append(td);}
+ const td=document.createElement("td"),b=document.createElement("button");b.textContent="View";b.onclick=()=>showRecord(r);td.append(b);tr.append(td);$("rows").append(tr);
+ }
+ $("breakdown").replaceChildren();
+ for(const [k,n] of [...counts].sort((a,b)=>b[1]-a[1])){const p=document.createElement("p");p.textContent=k+" — "+n+" matching products";$("breakdown").append(p);}
+ $("csv").disabled=$("json").disabled=!results.length;
+ if(results.length)showRecord(results[0]);else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;}
+}
+function showRecord(r){
+ const bodies=r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name));
+ const selected=bodies.map(b=>b.text).join("\n\n────────────────────\n\n");
+ $("viewerTitle").textContent=selected?"Matching forecast sections":"Full product";
+ $("viewer").textContent=selected||r.text;$("fullToggle").hidden=!selected;$("fullToggle").textContent="Show full product";
+ $("fullToggle").onclick=()=>{const full=$("viewer").textContent===r.text;$("viewer").textContent=full?selected:r.text;$("fullToggle").textContent=full?"Show full product":"Show matching sections";};
+}
+
 $("search").addEventListener("submit",async e=>{
 e.preventDefault();if(controller)return;
 const from=Date.parse($("start").value),to=Date.parse($("end").value)+day;
 if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>367*day||to>Date.parse(iso(Date.now()))+day){$("status").textContent="Choose a valid range of up to 367 days ending no later than today.";return;}
-const pil=$("product").value+$("wfo").value.trim().toUpperCase(),names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
+const suffix=$("wfo").value.trim().toUpperCase(),types=warningTab?($("warningProduct").value==="ALL"?warningTypes:[$("warningProduct").value]):[$("product").value],pils=types.map(t=>t+suffix),section=warningTab||types[0]!=="AFD"?"":$("sectionFilter").value,names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
 let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
-function ingest(raw,a,b){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;const hits=r.credits.filter(c=>!names.length||matchName(c[1],names));if(names.length&&!(mode==="signature"?hits.length:matchName(r.text,names)))continue;if(keyword&&!r.text.toLowerCase().includes(keyword))continue;results.push({...r,sections:hits.map(c=>c[0]).join(", ")});}}
-try{if(pasted){ingest(pasted,from,to);$("progress").value=100;}else for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(b-from)/(to-from);}}
+function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;if(warningTab&&warningTypes.includes(pil.slice(0,3))&&r.actions.length&&!r.actions.includes("NEW"))continue;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||matchName(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
+try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
 catch(err){failures.push(err.message);}
-finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!pil.startsWith("AFD")?" Signature matching is designed for AFDs.":"");}});
+finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
 $("cancel").onclick=()=>controller?.abort();
 function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $("json").onclick=()=>download(JSON.stringify(results,null,2),"nws_products.json","application/json");
 function csv(v){v=String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
 $("csv").onclick=()=>download(["issued,product,sections,credits,text",...results.map(r=>[r.issued,r.product,r.sections,r.credits.map(c=>c.join("...")).join("; "),r.text].map(csv).join(","))].join("\r\n"),"nws_products.csv","text/csv");
 $("theme").onclick=()=>document.documentElement.classList.toggle("dark");
+setTab(false);
