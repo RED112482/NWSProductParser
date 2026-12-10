@@ -3,7 +3,25 @@ const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOStr
 $("start").value=iso(Date.now()-6*day);$("end").value=iso(Date.now());$("start").max=$("end").max=iso(Date.now());
 let results=[],controller=null;
 const labels=new Set("UPDATE|SYNOPSIS|NEAR TERM|SHORT TERM|LONG TERM|AVIATION|MARINE|HYDROLOGY|FIRE WEATHER|DISCUSSION|BEACH|CLIMATE|FORECAST|TROPICAL|KEY MESSAGES|PUBLIC|SHORT/LONG TERM|NEAR/SHORT TERM|MESOSCALE|PREV DISCUSSION".split("|"));
-function signatures(text){return text.split("\n").slice(-40).flatMap(line=>{const m=line.match(/^\s*([A-Z][A-Z /&-]{1,35})\s*\.{2,}\s*([A-Za-z0-9][A-Za-z0-9 /&.,'-]{0,75})\s*$/i);return m&&labels.has(m[1].trim().toUpperCase())?[[m[1].trim().toUpperCase(),m[2].trim()]]:[];});}
+function signatures(text){
+ const found=[], add=(section,credit)=>{section=section.trim().toUpperCase();credit=credit.trim();if(credit&&!found.some(c=>c[0]===section&&c[1]===credit))found.push([section,credit]);};
+ for(const line of text.split("\n").slice(-40)){
+ const m=line.match(/^\s*([A-Z][A-Z /&-]{1,35})\s*\.{2,}\s*([A-Za-z0-9][A-Za-z0-9 /&.,'-]{0,75})\s*$/i);
+ if(m&&labels.has(m[1].trim().toUpperCase()))add(m[1],m[2]);
+ }
+ const heads=[...text.matchAll(/^[ \t]*\.([A-Z][A-Z0-9 /&()-]{1,65})\.{3,}[ \t]*$/gmi)];
+ for(let i=0;i<heads.length;i++){
+ const section=heads[i][1].trim().toUpperCase();
+ if(!labels.has(section)&&!/^(?:SHORT|LONG|NEAR) TERM\b/.test(section))continue;
+ const body=text.slice(heads[i].index+heads[i][0].length,heads[i+1]?.index??text.length).split(/^[ \t]*(?:&&|\$\$)[ \t]*$/m)[0].trim();
+ const last=body.split("\n").filter(l=>l.trim()).pop()?.trim()||"";
+ const standalone=last.match(/^\/?((?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+)(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+))*)\/?$/);
+ const inline=last.match(/[.!?][ \t]+\/?((?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+)(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+))*)\/?$/);
+ const credit=(standalone||inline)?.[1];
+ if(credit&&!/^(?:VFR|MVFR|IFR|LIFR|CWA|TAF|SFC|GFS|NAM|NBM|CAPE|UTC|CDT|CST|EST|EDT|PST|PDT|QPF|PoP|RH|SST|AM|PM)$/.test(credit))add(section,credit);
+ }
+ return found;
+}
 function matchName(text,names){const lower=text.toLowerCase();return names.some(n=>{n=n.toLowerCase();let i=-1;while((i=lower.indexOf(n,i+1))!==-1){if(!/[\p{L}\p{N}_]/u.test(lower[i-1]||"")&&!/[\p{L}\p{N}_]/u.test(lower[i+n.length]||""))return true;}return false;});}
 function parse(raw,pil,from,to){
 raw=raw.replace(/\r|\x01|\x03/g,"");
