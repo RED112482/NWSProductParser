@@ -2,3 +2,5 @@
 [hidden]{display:none!important}nav button[aria-pressed=true]{background:var(--accent);color:white}#breakdown{display:flex;gap:8px;flex-wrap:wrap}#breakdown p{border:1px solid var(--line);border-radius:8px;padding:8px;margin:0}#fullToggle{margin-bottom:8px}
 
 .polygonCard{border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0;background:var(--panel)}#mapSvg{width:100%;max-height:420px;display:block;background:var(--bg);border:1px solid var(--line);border-radius:8px}.polyGrid{stroke:var(--line);stroke-width:1;opacity:.65}.polyLabel{fill:var(--fg);font:12px system-ui,sans-serif}.polygonCard p{font-size:12px}
+
+#geoMap{height:440px;width:100%;border:1px solid var(--line);border-radius:8px;isolation:isolate;background:#dbe5ed}#recenterMap{margin-top:10px}#geoMap[hidden]+#recenterMap{display:none}.leaflet-container .leaflet-control-attribution{font-size:10px}.leaflet-container .leaflet-control-layers label{font-weight:400;margin:4px 0}.leaflet-container .leaflet-control-layers input{width:auto;margin:0 4px 0 0}.leaflet-container a{color:#1768a5}@media(max-width:780px){#geoMap{height:340px}}
