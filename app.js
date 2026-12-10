@@ -2,6 +2,52 @@
 const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10);
 $("start").value=iso(Date.now()-6*day);$("end").value=iso(Date.now());$("start").max=$("end").max=iso(Date.now());
 let results=[],controller=null;
+
+function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");}
+function dateError(start,end,today){
+ if(!start||!end)return "Enter both start and end dates.";
+ const a=Date.parse(start+"T00:00:00Z"),b=Date.parse(end+"T00:00:00Z");
+ if(!Number.isFinite(a)||!Number.isFinite(b))return "Enter valid calendar dates.";
+ if(a>b)return "Start date ("+start+") must be on or before end date ("+end+").";
+ if(end>today)return "End date ("+end+") is after today ("+today+").";
+ return "";
+}
+function normalizedSection(body,credits){
+ let text=body.text.replace(/^[^\n]*\n?/,"").replace(/^[ \t]*Issued at[^\n]*$/gmi,"").trim();
+ for(const [,credit] of credits){
+ const token=credit.trim().replace(/^\/+|\/+$/g,"");
+ if(!token)continue;
+ const end=text.toUpperCase().lastIndexOf(token.toUpperCase());
+ if(end>=0&&/^[\s/]*$/.test(text.slice(end+token.length))&&(!end||/[\s/.!?]/.test(text[end-1])))text=text.slice(0,end).replace(/\/\s*$/,"").trim();
+ }
+ return text.replace(/\s+/g," ").trim();
+}
+function dedupeAFDs(records,section,names,mode,keyword){
+ const previous=new Map(),output=[];let removed=0,sectionsRemoved=0;
+ for(const r of [...records].sort((a,b)=>a.issued.localeCompare(b.issued))){
+ const candidates=r.bodies.filter(b=>(!section||b.name===section)&&(!names.length||(mode==="signature"?r.matched.some(c=>c[0]===b.name):matchName(b.text,names)))&&(!keyword||b.text.toLowerCase().includes(keyword)));
+ // Preserve products without a parseable matching body rather than silently dropping them.
+ if(!candidates.length){output.push(r);continue;}
+ const fresh=[];
+ for(const b of candidates){
+ const credits=r.credits.filter(c=>c[0]===b.name);
+ const authors=credits.flatMap(c=>c[1].toUpperCase().split("/").map(x=>x.trim()).filter(Boolean)).sort().join("/");
+ const key=r.product+"|"+b.name+"|"+authors,content=normalizedSection(b,credits);
+ if(!content){fresh.push(b);continue;}
+ const prior=previous.get(key);
+ // Suppress identical consecutive matching sections, including across request chunks.
+ // A gap over 48 hours can represent a genuinely new forecast with the same wording.
+ if(prior&&prior.content===content&&Date.parse(r.issued)-prior.time<=2*86400000){sectionsRemoved++;}
+ else fresh.push(b);
+ previous.set(key,{content,time:Date.parse(r.issued)});
+ }
+ if(!fresh.length){removed++;continue;}
+ const keep=new Set(fresh.map(b=>b.name));
+ output.push({...r,uniqueBodies:fresh,matched:r.matched.filter(c=>keep.has(c[0])),sections:[...keep].join(", ")});
+ }
+ return {records:output,removed,sectionsRemoved};
+}
+
 const labels=new Set("UPDATE|SYNOPSIS|NEAR TERM|SHORT TERM|LONG TERM|AVIATION|MARINE|HYDROLOGY|FIRE WEATHER|DISCUSSION|BEACH|CLIMATE|FORECAST|TROPICAL|KEY MESSAGES|PUBLIC|SHORT/LONG TERM|NEAR/SHORT TERM|MESOSCALE|PREV DISCUSSION".split("|"));
 
 let warningTab=false;
@@ -137,13 +183,13 @@ function setTab(w){
  $("afdTab").setAttribute("aria-pressed",String(!w));$("warnTab").setAttribute("aria-pressed",String(w));
  $("afdTab").style.background=w?"":"var(--accent)";$("afdTab").style.color=w?"":"white";
  $("warnTab").style.background=w?"var(--accent)":"";$("warnTab").style.color=w?"white":"";
- $("productLabel").hidden=w;$("warningLabel").hidden=!w;$("sectionLabel").hidden=w||$("product").value!=="AFD";
+ $("productLabel").hidden=w;$("warningLabel").hidden=!w;$("sectionLabel").hidden=w||$("product").value!=="AFD";$("dedupLabel").hidden=w||$("product").value!=="AFD";
  $("breakdownTitle").textContent=w?"Matches by warning product":"Matches by section";
  results=[];render();$("scanned").textContent=$("unsigned").textContent="—";$("status").textContent="Select search settings to begin."; $("fallback").hidden=true;
 }
 for(const n of labels){const o=document.createElement("option");o.value=n;o.textContent=n;$("sectionFilter").append(o);}
 $("afdTab").onclick=()=>setTab(false);$("warnTab").onclick=()=>setTab(true);
-$("product").onchange=()=>{$("sectionLabel").hidden=$("product").value!=="AFD";};
+$("product").onchange=()=>{$("sectionLabel").hidden=$("dedupLabel").hidden=$("product").value!=="AFD";};
 
 function signatures(text){
  const found=[], add=(section,credit)=>{section=section.trim().toUpperCase();credit=credit.trim();if(credit&&!found.some(c=>c[0]===section&&c[1]===credit))found.push([section,credit]);};
@@ -191,7 +237,7 @@ function render(){
 }
 function showRecord(r){
  plotWarning(r);
- const bodies=r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name));
+ const bodies=r.uniqueBodies||r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name));
  const selected=bodies.map(b=>b.text).join("\n\n────────────────────\n\n");
  $("viewerTitle").textContent=selected?"Matching forecast sections":"Full product";
  $("viewer").textContent=selected||r.text;$("fullToggle").hidden=!selected;$("fullToggle").textContent="Show full product";
@@ -201,17 +247,17 @@ function showRecord(r){
 $("search").addEventListener("submit",async e=>{
 e.preventDefault();if(controller)return;
 const from=Date.parse($("start").value),to=Date.parse($("end").value)+day;
-if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>367*day||to>Date.parse(iso(Date.now()))+day){$("status").textContent="Choose a valid range of up to 367 days ending no later than today.";return;}
+const validation=dateError($("start").value,$("end").value,iso(Date.now()));if(validation){$("status").textContent=validation;return;}
 const suffix=$("wfo").value.trim().toUpperCase(),types=warningTab?($("warningProduct").value==="ALL"?warningTypes:[$("warningProduct").value]):[$("product").value],pils=types.map(t=>t+suffix),section=warningTab||types[0]!=="AFD"?"":$("sectionFilter").value,names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
-let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
+const dedup=!warningTab&&types[0]==="AFD"&&$("dedup").checked;let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
 function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!pasted&&!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
 try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
 catch(err){failures.push(err.message);}
-finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
+finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;const cleaned=dedup?dedupeAFDs(results,section,names,mode,keyword):{records:results,removed:0,sectionsRemoved:0};results=cleaned.records;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(dedup?" "+cleaned.removed+" carried-over products hidden; "+cleaned.sectionsRemoved+" repeated sections removed.":"")+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
 $("cancel").onclick=()=>controller?.abort();
 function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $("json").onclick=()=>download(JSON.stringify(results,null,2),"nws_products.json","application/json");
 function csv(v){v=String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
-$("csv").onclick=()=>download(["issued,product,sections,credits,text",...results.map(r=>[r.issued,r.product,r.sections,r.credits.map(c=>c.join("...")).join("; "),r.text].map(csv).join(","))].join("\r\n"),"nws_products.csv","text/csv");
+$("csv").onclick=()=>download(["issued,product,sections,credits,matching_section_text,full_product_text",...results.map(r=>[r.issued,r.product,r.sections,r.credits.map(c=>c.join("...")).join("; "),(r.uniqueBodies||r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name))).map(b=>b.text).join("\n\n"),r.text].map(csv).join(","))].join("\r\n"),"nws_products.csv","text/csv");
 $("theme").onclick=()=>document.documentElement.classList.toggle("dark");
 setTab(false);
