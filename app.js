@@ -11,14 +11,32 @@ function sectionBodies(text){
  const heads=[...text.matchAll(/^[ \t]*\.([A-Z][A-Z0-9 /&()-]{1,65})\.{3,}[ \t]*$/gmi)];
  return heads.map((h,i)=>({name:sectionName(h[1]),text:text.slice(h.index,heads[i+1]?.index??text.length).split(/^[ \t]*(?:&&|\$\$)[ \t]*$/m)[0].trim()}));
 }
+function signatureMatch(credit,names){
+ const normalize=x=>x.trim().replace(/^\/+|\/+$/g,"").trim().toUpperCase();
+ const c=normalize(credit),tokens=c.split(/\s*\/\s*/);
+ return names.some(n=>{n=normalize(n);return !!n&&(c===n||tokens.includes(n));});
+}
+function creditAtEnd(line){
+ const excluded=/^(?:VFR|MVFR|IFR|LIFR|CWA|TAF|SFC|GFS|NAM|NBM|CAPE|UTC|CDT|CST|EST|EDT|PST|PDT|QPF|POP|RH|SST|AM|PM|NNNN)$/i;
+ const atom="(?:[A-Z0-9]{1,12}|[A-Z][a-z]{1,30})";
+ const chain=atom+"(?:[ \\t]*/[ \\t]*"+atom+")*";
+ const standalone=new RegExp("^/?("+chain+")/?$");
+ const slash=new RegExp("/[ \\t]*("+chain+")/?$");
+ const inline=new RegExp("[.!?][ \\t]+/?("+chain+")/?$");
+ const m=line.trim().match(standalone)||line.trim().match(slash)||line.trim().match(inline);
+ if(!m||excluded.test(m[1]))return "";
+ // A slash attached to prose is a common MOB credit; avoid obvious numeric fractions.
+ if(!line.trim().match(standalone)&&/\d\/\d+$/.test(line.trim()))return "";
+ return m[1];
+}
 function warningCredits(text){
  const out=[];
  for(const segment of text.split(/^[ \t]*\$\$[ \t]*$/m).slice(1)){
  const lines=segment.split("\n").map(l=>l.trim()).filter(Boolean);
  for(const line of lines.slice(0,3)){
- if(/^(?:NNNN|\d{3})$/.test(line))continue;
- const m=line.match(/^\/?((?:[A-Z]{2,5}|\d{1,2}|[A-Z][a-z]{2,30})(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,2}|[A-Z][a-z]{2,30}))*)\/?$/);
- if(m&&!/^(?:LAT|LON|UTC|NNNN|NONE|END|TOR|SVR|FFW|SMW|FLW)$/.test(m[1]))out.push(["WARNING",m[1]]);
+ if(/^NNNN$/.test(line))continue;
+ const credit=creditAtEnd(line);
+ if(credit&&!/^(?:LAT|LON|UTC|NNNN|NONE|END|TOR|SVR|FFW|SMW|FLW)$/.test(credit))out.push(["WARNING",credit]);
  break;
  }}
  return out;
@@ -40,7 +58,7 @@ $("product").onchange=()=>{$("sectionLabel").hidden=$("product").value!=="AFD";}
 function signatures(text){
  const found=[], add=(section,credit)=>{section=section.trim().toUpperCase();credit=credit.trim();if(credit&&!found.some(c=>c[0]===section&&c[1]===credit))found.push([section,credit]);};
  for(const line of text.split("\n").slice(-40)){
- const m=line.match(/^\s*([A-Z][A-Z /&-]{1,35})\s*\.{2,}\s*([A-Za-z0-9][A-Za-z0-9 /&.,'-]{0,75})\s*$/i);
+ const m=line.match(/^\s*([A-Z][A-Z /&-]{1,35})\s*\.{2,}\s*(\/?[A-Za-z0-9][A-Za-z0-9 /&.,'-]{0,75})\s*$/i);
  if(m&&labels.has(m[1].trim().toUpperCase()))add(m[1],m[2]);
  }
  const heads=[...text.matchAll(/^[ \t]*\.([A-Z][A-Z0-9 /&()-]{1,65})\.{3,}[ \t]*$/gmi)];
@@ -49,10 +67,8 @@ function signatures(text){
  if(!labels.has(section)&&!/^(?:SHORT|LONG|NEAR) TERM\b/.test(section))continue;
  const body=text.slice(heads[i].index+heads[i][0].length,heads[i+1]?.index??text.length).split(/^[ \t]*(?:&&|\$\$)[ \t]*$/m)[0].trim();
  const last=body.split("\n").filter(l=>l.trim()).pop()?.trim()||"";
- const standalone=last.match(/^\/?((?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+)(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+))*)\/?$/);
- const inline=last.match(/[.!?][ \t]+\/?((?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+)(?:\s*\/\s*(?:[A-Z]{2,5}|\d{1,3}|[A-Z][a-z]+))*)\/?$/);
- const credit=(standalone||inline)?.[1];
- if(credit&&!/^(?:VFR|MVFR|IFR|LIFR|CWA|TAF|SFC|GFS|NAM|NBM|CAPE|UTC|CDT|CST|EST|EDT|PST|PDT|QPF|PoP|RH|SST|AM|PM)$/.test(credit))add(section,credit);
+ const credit=creditAtEnd(last);
+ if(credit)add(section,credit);
  }
  return found;
 }
@@ -97,7 +113,7 @@ const from=Date.parse($("start").value),to=Date.parse($("end").value)+day;
 if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>367*day||to>Date.parse(iso(Date.now()))+day){$("status").textContent="Choose a valid range of up to 367 days ending no later than today.";return;}
 const suffix=$("wfo").value.trim().toUpperCase(),types=warningTab?($("warningProduct").value==="ALL"?warningTypes:[$("warningProduct").value]):[$("product").value],pils=types.map(t=>t+suffix),section=warningTab||types[0]!=="AFD"?"":$("sectionFilter").value,names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
 let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
-function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;if(warningTab&&warningTypes.includes(pil.slice(0,3))&&r.actions.length&&!r.actions.includes("NEW"))continue;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||matchName(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
+function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;if(warningTab&&warningTypes.includes(pil.slice(0,3))&&r.actions.length&&!r.actions.includes("NEW"))continue;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
 try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
 catch(err){failures.push(err.message);}
 finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
