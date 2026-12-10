@@ -5,7 +5,53 @@ let results=[],controller=null;
 const labels=new Set("UPDATE|SYNOPSIS|NEAR TERM|SHORT TERM|LONG TERM|AVIATION|MARINE|HYDROLOGY|FIRE WEATHER|DISCUSSION|BEACH|CLIMATE|FORECAST|TROPICAL|KEY MESSAGES|PUBLIC|SHORT/LONG TERM|NEAR/SHORT TERM|MESOSCALE|PREV DISCUSSION".split("|"));
 
 let warningTab=false;
-const warningTypes=["TOR","SVR","FFW","SMW","FLW"];
+const warningTypes=["TOR","SVR","FFW","SMW","FLW","SVS","FFS","MWS","FLS"];
+const warningColors={"TO.W":"#ff0000","SV.W":"#ffa500","FF.W":"#8b0000","FL.W":"#00ff00","MA.W":"#ffa500"};
+const productHazard={TOR:"TO.W",SVR:"SV.W",FFW:"FF.W",FLW:"FL.W",SMW:"MA.W",FFS:"FF.W",FLS:"FL.W",MWS:"MA.W"};
+function parsePolygons(text,prefix){
+ const output=[];
+ for(const segment of text.split(/^[ \t]*\$\$[ \t]*$/m)){
+ const codes=[...segment.matchAll(/\/[OTEX]\.([A-Z]{3})\.([A-Z]{4})\.([A-Z]{2})\.([A-Z])\.(\d{4})\./g)];
+ const hazards=[...new Set(codes.map(m=>m[3]+"."+m[4]))];
+ const hazard=hazards.length===1?hazards[0]:hazards.length?null:productHazard[prefix];
+ const actions=[...new Set(codes.map(m=>m[1]))];
+ const lines=segment.split("\n");
+ for(let i=0;i<lines.length;i++){
+ const m=lines[i].match(/^\s*LAT\.\.\.LON\s+(.*)$/i);if(!m)continue;
+ let tokens=m[1].trim().split(/\s+/);
+ while(i+1<lines.length&&/^\s+\d{4,5}(?:\s+\d{4,5})+\s*$/.test(lines[i+1]))tokens.push(...lines[++i].trim().split(/\s+/));
+ if(tokens.length<6||tokens.length%2||tokens.some(t=>!/^\d{4,5}$/.test(t)))continue;
+ const points=[];
+ for(let j=0;j<tokens.length;j+=2){
+ const lat=Number(tokens[j])/100;let lon=Number(tokens[j+1])/100;
+ // NWS legacy encoding omits the leading 1 for western US longitudes.
+ if(tokens[j+1].length===4&&lon<40)lon+=100;
+ if(lat>90||lon>180){points.length=0;break;}points.push([lat,-lon]);
+ }
+ if(points.length>=3)output.push({points,hazard:hazard||"Unknown/mixed",actions,color:warningColors[hazard]||"#8795a7"});
+ }}
+ return output;
+}
+function plotWarning(r){
+ const wrap=$("mapWrap"),svg=$("mapSvg");wrap.hidden=!warningTab;svg.replaceChildren();
+ if(!warningTab)return;
+ const polys=r?parsePolygons(r.text,r.product.slice(0,3)):[];
+ $("mapMeta").textContent=polys.length?polys.map(p=>p.hazard+" · "+(p.actions.join("/")||"Unknown action")+" · "+p.points.length+" vertices").join(" | "):"No LAT...LON polygon in this product.";
+ if(!polys.length)return;
+ const pts=polys.flatMap(p=>p.points),lat0=(Math.min(...pts.map(p=>p[0]))+Math.max(...pts.map(p=>p[0])))/2,cos=Math.max(.05,Math.cos(lat0*Math.PI/180));
+ const xs=pts.map(p=>p[1]*cos),ys=pts.map(p=>p[0]),xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
+ const scale=Math.min(510/Math.max(.03,xmax-xmin),250/Math.max(.03,ymax-ymin));
+ const xy=p=>[300+(p[1]*cos-(xmin+xmax)/2)*scale,155-(p[0]-lat0)*scale];
+ const el=(tag,attrs)=>{const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);svg.append(e);return e;};
+ for(let x=40;x<600;x+=40)el("line",{x1:x,y1:12,x2:x,y2:298,class:"polyGrid"});
+ for(let y=35;y<300;y+=35)el("line",{x1:12,y1:y,x2:588,y2:y,class:"polyGrid"});
+ for(const p of polys){
+ el("polygon",{points:p.points.map(q=>xy(q).join(",")).join(" "),fill:p.color,"fill-opacity":".24",stroke:p.color,"stroke-width":"2.6","stroke-linejoin":"round","stroke-dasharray":p.actions.length&&!p.actions.includes("NEW")?"8 5":"none"});
+ }
+ const north=el("text",{x:570,y:28,class:"polyLabel","text-anchor":"middle"});north.textContent="↑ N";
+ const bounds=el("text",{x:15,y:305,class:"polyLabel"});bounds.textContent="Latitude "+ymin.toFixed(2)+"–"+ymax.toFixed(2)+"° N · Longitude "+Math.abs(Math.min(...pts.map(p=>p[1]))).toFixed(2)+"–"+Math.abs(Math.max(...pts.map(p=>p[1]))).toFixed(2)+"° W";
+}
+
 function sectionName(s){return s.trim().toUpperCase().replace(/\s+/g," ");}
 function sectionBodies(text){
  const heads=[...text.matchAll(/^[ \t]*\.([A-Z][A-Z0-9 /&()-]{1,65})\.{3,}[ \t]*$/gmi)];
@@ -81,7 +127,7 @@ if(!text.split("\n").some(l=>l.trim()===pil))return [];
 const s=h[1],d=+s.slice(0,2),hh=+s.slice(2,4),mm=+s.slice(4,6);if(hh>23||mm>59)return [];
 const dates=[];for(let t=from;t<to;t+=day)if(new Date(t).getUTCDate()===d)dates.push(t);
 if(dates.length>1){const m=text.match(/\b(?:MON|TUE|WED|THU|FRI|SAT|SUN)\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(\d{1,2})\s+(\d{4})\b/i);if(!m)return [];const target=Date.parse(m[1]+" "+m[2]+" "+m[3]+" UTC");dates.sort((a,b)=>Math.abs(a-target)-Math.abs(b-target));}
-if(!dates.length)return [];return [{issued:new Date(dates[0]+hh*3600000+mm*60000).toISOString(),product:pil,text,credits:pil.startsWith("AFD")?signatures(text):warningCredits(text),bodies:pil.startsWith("AFD")?sectionBodies(text):[],actions:vtecActions(text)}];});}
+if(!dates.length)return [];return [{issued:new Date(dates[0]+hh*3600000+mm*60000).toISOString(),product:pil,text,credits:pil.startsWith("AFD")?signatures(text):warningCredits(text),bodies:pil.startsWith("AFD")?sectionBodies(text):[],actions:vtecActions(text),polygons:pil.startsWith("AFD")?[]:parsePolygons(text,pil.slice(0,3))}];});}
 function archiveUrl(pil,a,b){return "https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py?"+new URLSearchParams({fmt:"text",pil,limit:"9999",sdate:iso(a),edate:iso(b)});}
 function render(){
  $("count").textContent=results.length;$("rows").replaceChildren();
@@ -92,14 +138,15 @@ function render(){
  const tr=document.createElement("tr");
  for(const value of [r.issued.replace("T"," ").slice(0,16),r.product,r.sections,r.credits.map(c=>c.join("...")).join("; ")]){
  const td=document.createElement("td");td.textContent=value;tr.append(td);}
- const td=document.createElement("td"),b=document.createElement("button");b.textContent="View";b.onclick=()=>showRecord(r);td.append(b);tr.append(td);$("rows").append(tr);
+ const td=document.createElement("td"),b=document.createElement("button");b.textContent=warningTab?"View / Plot":"View";b.onclick=()=>showRecord(r);td.append(b);tr.append(td);$("rows").append(tr);
  }
  $("breakdown").replaceChildren();
  for(const [k,n] of [...counts].sort((a,b)=>b[1]-a[1])){const p=document.createElement("p");p.textContent=k+" — "+n+" matching products";$("breakdown").append(p);}
  $("csv").disabled=$("json").disabled=!results.length;
- if(results.length)showRecord(results[0]);else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;}
+ if(results.length)showRecord(results[0]);else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;plotWarning(null);}
 }
 function showRecord(r){
+ plotWarning(r);
  const bodies=r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name));
  const selected=bodies.map(b=>b.text).join("\n\n────────────────────\n\n");
  $("viewerTitle").textContent=selected?"Matching forecast sections":"Full product";
@@ -113,7 +160,7 @@ const from=Date.parse($("start").value),to=Date.parse($("end").value)+day;
 if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>367*day||to>Date.parse(iso(Date.now()))+day){$("status").textContent="Choose a valid range of up to 367 days ending no later than today.";return;}
 const suffix=$("wfo").value.trim().toUpperCase(),types=warningTab?($("warningProduct").value==="ALL"?warningTypes:[$("warningProduct").value]):[$("product").value],pils=types.map(t=>t+suffix),section=warningTab||types[0]!=="AFD"?"":$("sectionFilter").value,names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
 let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
-function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;if(warningTab&&warningTypes.includes(pil.slice(0,3))&&r.actions.length&&!r.actions.includes("NEW"))continue;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
+function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!pasted&&!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
 try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
 catch(err){failures.push(err.message);}
 finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
