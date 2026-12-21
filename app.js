@@ -285,7 +285,7 @@ function render(){
  }
  $("breakdown").replaceChildren();
  for(const [k,n] of [...counts].sort((a,b)=>b[1]-a[1])){const p=document.createElement("p");p.textContent=k+" — "+n+" matching products";$("breakdown").append(p);}
- $("csv").disabled=$("json").disabled=!results.length;
+ $("csv").disabled=$("json").disabled=$("csvFull").disabled=!results.length;$("csv").textContent=warningTab?"Export warning text (CSV)":"Export all discussions (CSV)";$("csvFull").hidden=warningTab;
  if(results.length){showRecord(results[0]);if(warningTab)plotWarning(results[0]);}else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;plotWarning(null);}
 }
 function showRecord(r){
@@ -311,6 +311,20 @@ $("cancel").onclick=()=>controller?.abort();
 function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $("json").onclick=()=>download(JSON.stringify(results,null,2),"nws_products.json","application/json");
 function csv(v){v=String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
-$("csv").onclick=()=>download(["issued,product,sections,credits,matching_section_text,full_product_text",...results.map(r=>[r.issued,r.product,r.sections,r.credits.map(c=>c.join("...")).join("; "),(r.uniqueBodies||r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name))).map(b=>b.text).join("\n\n"),r.text].map(csv).join(","))].join("\r\n"),"nws_products.csv","text/csv");
+function exportDiscussionRows(records){
+ const rows=[["issued_utc","product","section","signature","discussion_text"]];
+ for(const r of records){
+ const bodies=r.uniqueBodies||r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name)||(!r.matched.length&&r.sections===b.name));
+ if(!bodies.length){rows.push([r.issued,r.product,r.sections||"Full product",r.matched.map(c=>c[1]).join("; "),r.text]);continue;}
+ for(const b of bodies){
+ const credits=r.credits.filter(c=>c[0]===b.name).map(c=>c[1]);
+ rows.push([r.issued,r.product,b.name,[...new Set(credits)].join("; "),b.text]);
+ }}
+ return rows;
+}
+function exportFullRows(records){return [["issued_utc","product","matching_sections","signatures","full_product_text"],...records.map(r=>[r.issued,r.product,r.sections,r.credits.map(c=>c.join("...")).join("; "),r.text])];}
+function saveCsv(rows,name){download("\ufeff"+rows.map(row=>row.map(csv).join(",")).join("\r\n"),name,"text/csv;charset=utf-8");}
+$("csv").onclick=()=>saveCsv(warningTab?exportFullRows(results):exportDiscussionRows(results),warningTab?"nws_warnings_full_text.csv":"nws_matching_discussions.csv");
+$("csvFull").onclick=()=>saveCsv(exportFullRows(results),"nws_full_products.csv");
 $("theme").onclick=()=>document.documentElement.classList.toggle("dark");
 setTab(false);
