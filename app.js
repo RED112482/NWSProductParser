@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10);
 $("start").value=iso(Date.now()-6*day);$("end").value=iso(Date.now());$("start").max=$("end").max=iso(Date.now());
-let results=[],controller=null;
+let results=[],controller=null,ranking=[],searchOffice="MOB",cwaLayer=null,cwaRequest=0;
 
 function localToday(){const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");}
 function dateError(start,end,today){
@@ -80,9 +80,27 @@ function parsePolygons(text,prefix){
 }
 
 let warningMap=null, warningLayers=null, warningTiles=null, lastWarning=null;
+function loadCWA(){
+ const seq=++cwaRequest;if(cwaLayer){cwaLayer.remove();cwaLayer=null;}
+ const office=searchOffice;
+ const url="https://api.weather.gov/zones/cwa/"+encodeURIComponent(office);
+ fetch(url).then(r=>{if(!r.ok)throw Error("CWA unavailable");return r.json();}).then(data=>{
+ if(seq!==cwaRequest||!warningTab||!warningMap)return;
+ if(!data.geometry)throw Error("No boundary geometry");
+ cwaLayer=L.geoJSON(data,{style:{color:"#64748b",weight:2,dashArray:"5 4",fill:false},interactive:false}).addTo(warningMap);
+ cwaLayer.bringToBack();fitWarningMap();
+ }).catch(()=>{if(seq===cwaRequest&&warningTab)$("mapNotice").textContent+=" CWA boundary unavailable; fitting available polygons.";});
+}
+function fitWarningMap(){
+ if(!warningMap)return;
+ const bounds=L.latLngBounds([]);
+ if(cwaLayer)bounds.extend(cwaLayer.getBounds());
+ if(warningLayers&&warningLayers.getLayers().length)bounds.extend(warningLayers.getBounds());
+ if(bounds.isValid())warningMap.fitBounds(bounds,{padding:[24,24],maxZoom:13});
+}
 function showGeographicMap(r,polys){
  const target=$("geoMap"),svg=$("mapSvg"),message=$("mapNotice");
- if(!target||!window.L||!polys.length){
+ if(!target||!window.L){
  if(target)target.hidden=true;
  if(message)message.textContent=polys.length?"Geographic map unavailable; showing coordinate sketch.":"";
  svg.hidden=false;
@@ -103,16 +121,20 @@ function showGeographicMap(r,polys){
  L.control.layers({"Street map (OpenStreetMap)":street,"Topographic map (Esri)":light},null,{position:"topright"}).addTo(warningMap);
  L.control.scale({imperial:true,metric:true}).addTo(warningMap);
  warningLayers=L.featureGroup().addTo(warningMap);
- $("recenterMap").onclick=()=>{if(warningLayers.getLayers().length)warningMap.fitBounds(warningLayers.getBounds(),{padding:[30,30],maxZoom:13});};
+ $("recenterMap").onclick=fitWarningMap;
  }
  warningLayers.clearLayers();
  for(const p of polys){
  const shape=L.polygon(p.points,{color:p.color,fillColor:p.color,fillOpacity:.24,weight:3,dashArray:p.actions.length&&!p.actions.includes("NEW")?"8 5":null});
- const tip=document.createElement("div");tip.textContent=r.product+" · "+p.hazard+" · "+(p.actions.join("/")||"Unknown action");
- shape.bindTooltip(tip);warningLayers.addLayer(shape);
+ const rec=p.record||r;
+ const tip=document.createElement("div");tip.textContent=rec.product+" · "+p.hazard+" · "+(p.actions.join("/")||"Unknown action");
+ const popup=document.createElement("div"),heading=document.createElement("strong"),details=document.createElement("p"),button=document.createElement("button");
+ heading.textContent=rec.product+" · "+p.hazard;details.textContent=rec.issued+" | "+rec.sections+" | "+rec.credits.map(c=>c[1]).join(", ");
+ button.textContent="Read full warning";button.onclick=()=>{showRecord(rec);$("viewer").scrollIntoView({block:"nearest"});};
+ popup.append(heading,details,button);shape.bindTooltip(tip);shape.bindPopup(popup);warningLayers.addLayer(shape);
  }
  warningMap.invalidateSize({pan:false});
- warningMap.fitBounds(warningLayers.getBounds(),{padding:[30,30],maxZoom:13});
+ fitWarningMap();loadCWA();
  requestAnimationFrame(()=>{if(!target.hidden&&warningLayers.getLayers().length)warningMap.invalidateSize({pan:false});});
  return true;
  }catch(err){
@@ -123,8 +145,8 @@ function showGeographicMap(r,polys){
 function plotWarning(r){
  const wrap=$("mapWrap"),svg=$("mapSvg");wrap.hidden=!warningTab||!r;svg.replaceChildren();
  if(!warningTab||!r){if(warningLayers)warningLayers.clearLayers();return;}
- const polys=r?parsePolygons(r.text,r.product.slice(0,3)):[];
- $("mapMeta").textContent=polys.length?polys.map(p=>p.hazard+" · "+(p.actions.join("/")||"Unknown action")+" · "+p.points.length+" vertices").join(" | "):"No LAT...LON polygon in this product.";
+ const polys=results.flatMap(rec=>(rec.polygons||[]).map(p=>({...p,record:rec})));
+ $("mapMeta").textContent=searchOffice+" • "+polys.length+" polygons from "+results.filter(x=>x.polygons?.length).length+" of "+results.length+" matching products. Click a polygon for details.";
  const mapped=showGeographicMap(r,polys);
  svg.hidden=mapped||!polys.length;
  if(!polys.length)return;
@@ -185,7 +207,7 @@ function setTab(w){
  $("warnTab").style.background=w?"var(--accent)":"";$("warnTab").style.color=w?"white":"";
  $("productLabel").hidden=w;$("warningLabel").hidden=!w;$("sectionLabel").hidden=w||$("product").value!=="AFD";$("dedupLabel").hidden=w||$("product").value!=="AFD";
  $("breakdownTitle").textContent=w?"Matches by warning product":"Matches by section";
- results=[];render();$("scanned").textContent=$("unsigned").textContent="—";$("status").textContent="Select search settings to begin."; $("fallback").hidden=true;
+ results=[];ranking=[];renderRanking();render();$("scanned").textContent=$("unsigned").textContent="—";$("status").textContent="Select search settings to begin."; $("fallback").hidden=true;
 }
 for(const n of labels){const o=document.createElement("option");o.value=n;o.textContent=n;$("sectionFilter").append(o);}
 $("afdTab").onclick=()=>setTab(false);$("warnTab").onclick=()=>setTab(true);
@@ -219,6 +241,37 @@ const dates=[];for(let t=from;t<to;t+=day)if(new Date(t).getUTCDate()===d)dates.
 if(dates.length>1){const m=text.match(/\b(?:MON|TUE|WED|THU|FRI|SAT|SUN)\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+(\d{1,2})\s+(\d{4})\b/i);if(!m)return [];const target=Date.parse(m[1]+" "+m[2]+" "+m[3]+" UTC");dates.sort((a,b)=>Math.abs(a-target)-Math.abs(b-target));}
 if(!dates.length)return [];return [{issued:new Date(dates[0]+hh*3600000+mm*60000).toISOString(),product:pil,text,credits:pil.startsWith("AFD")?signatures(text):warningCredits(text),bodies:pil.startsWith("AFD")?sectionBodies(text):[],actions:vtecActions(text),polygons:pil.startsWith("AFD")?[]:parsePolygons(text,pil.slice(0,3))}];});}
 function archiveUrl(pil,a,b){return "https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py?"+new URLSearchParams({fmt:"text",pil,limit:"9999",sdate:iso(a),edate:iso(b)});}
+
+function buildRanking(records,section,keyword,dedup){
+ const counts=new Map(),previous=new Map();
+ for(const r of [...records].sort((a,b)=>a.issued.localeCompare(b.issued))){
+ const sections=new Set(r.credits.map(c=>c[0]));
+ for(const name of sections){
+ if(section&&name!==section)continue;
+ const body=r.bodies.find(b=>b.name===name);
+ if(keyword&&!(body?.text||"").toLowerCase().includes(keyword))continue;
+ const credits=r.credits.filter(c=>c[0]===name);
+ const ids=[...new Set(credits.flatMap(c=>c[1].toUpperCase().split(/\s*[/&,]\s*/).map(x=>x.trim()).filter(x=>/^[A-Z0-9][A-Z0-9 '-]{0,30}$/.test(x))))];
+ for(const id of ids){
+ const key=r.product+"|"+name+"|"+id,content=body?normalizedSection(body,credits):"",time=Date.parse(r.issued),prior=previous.get(key);
+ previous.set(key,{content,time});
+ if(dedup&&content&&prior?.content===content&&time-prior.time<=2*day)continue;
+ if(!counts.has(id))counts.set(id,{id,total:0,sections:{}});
+ const row=counts.get(id);row.total++;row.sections[name]=(row.sections[name]||0)+1;
+ }}
+ }
+ return [...counts.values()].sort((a,b)=>b.total-a.total||a.id.localeCompare(b.id));
+}
+function renderRanking(names=[]){
+ const panel=$("rankPanel");panel.hidden=warningTab||!ranking.length;
+ const tbody=$("rankRows");tbody.replaceChildren();
+ let rank=0,last=-1;
+ ranking.forEach((r,i)=>{if(r.total!==last){rank=i+1;last=r.total;}const tr=document.createElement("tr");if(signatureMatch(r.id,names))tr.style.background="var(--bg)";
+ for(const value of [rank,r.id,r.total,Object.entries(r.sections).sort((a,b)=>b[1]-a[1]).map(([k,v])=>k+": "+v).join(" · ")]){
+ const td=document.createElement("td");td.textContent=value;tr.append(td);}
+ tbody.append(tr);});
+}
+
 function render(){
  $("count").textContent=results.length;$("rows").replaceChildren();
  const counts=new Map();
@@ -228,15 +281,15 @@ function render(){
  const tr=document.createElement("tr");
  for(const value of [r.issued.replace("T"," ").slice(0,16),r.product,r.sections,r.credits.map(c=>c.join("...")).join("; ")]){
  const td=document.createElement("td");td.textContent=value;tr.append(td);}
- const td=document.createElement("td"),b=document.createElement("button");b.textContent=warningTab?"View / Plot":"View";b.onclick=()=>showRecord(r);td.append(b);tr.append(td);$("rows").append(tr);
+ const td=document.createElement("td"),b=document.createElement("button");b.textContent=warningTab?"View warning":"View";b.onclick=()=>{showRecord(r);if(warningTab&&warningMap&&r.polygons?.length)warningMap.fitBounds(L.latLngBounds(r.polygons.flatMap(p=>p.points)),{padding:[30,30],maxZoom:13});};td.append(b);tr.append(td);$("rows").append(tr);
  }
  $("breakdown").replaceChildren();
  for(const [k,n] of [...counts].sort((a,b)=>b[1]-a[1])){const p=document.createElement("p");p.textContent=k+" — "+n+" matching products";$("breakdown").append(p);}
  $("csv").disabled=$("json").disabled=!results.length;
- if(results.length)showRecord(results[0]);else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;plotWarning(null);}
+ if(results.length){showRecord(results[0]);if(warningTab)plotWarning(results[0]);}else{$("viewer").textContent="No matching products.";$("fullToggle").hidden=true;plotWarning(null);}
 }
 function showRecord(r){
- plotWarning(r);
+ if(!warningTab)plotWarning(r);
  const bodies=r.uniqueBodies||r.bodies.filter(b=>r.matched.some(c=>c[0]===b.name));
  const selected=bodies.map(b=>b.text).join("\n\n────────────────────\n\n");
  $("viewerTitle").textContent=selected?"Matching forecast sections":"Full product";
@@ -249,11 +302,11 @@ e.preventDefault();if(controller)return;
 const from=Date.parse($("start").value),to=Date.parse($("end").value)+day;
 const validation=dateError($("start").value,$("end").value,iso(Date.now()));if(validation){$("status").textContent=validation;return;}
 const suffix=$("wfo").value.trim().toUpperCase(),types=warningTab?($("warningProduct").value==="ALL"?warningTypes:[$("warningProduct").value]):[$("product").value],pils=types.map(t=>t+suffix),section=warningTab||types[0]!=="AFD"?"":$("sectionFilter").value,names=$("names").value.split(",").map(s=>s.trim()).filter(Boolean),keyword=$("keyword").value.trim().toLowerCase(),mode=$("mode").value,pasted=$("paste").value.trim();
-const dedup=!warningTab&&types[0]==="AFD"&&$("dedup").checked;let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
-function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!pasted&&!records.length&&raw.trim()&&!/no (?:products|data|results|text)/i.test(raw))throw Error("No recognizable product headers or matching dates.");for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
-try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
+searchOffice=suffix;ranking=[];renderRanking();$("errorDetails").hidden=true;$("errorList").textContent="";const allAFDs=[];let emptyWeeks=0;const dedup=!warningTab&&types[0]==="AFD"&&$("dedup").checked;let scanned=0,unsigned=0,failures=[],seen=new Set();results=[];render();$("fallback").hidden=true;$("go").disabled=true;$("cancel").disabled=false;$("progress").hidden=false;$("progress").value=0;controller=new AbortController();
+function ingest(raw,a,b,pil){if(/^\s*<(?:!doctype|html)/i.test(raw))throw Error("Archive returned HTML.");const records=parse(raw,pil,a,b);if(!records.length&&!pasted){const plain=raw.replace(/[\x00-\x03]/g,"").trim();if(!plain||/^(?:no\s+(?:matching\s+)?(?:products|data|results|text|records)|0\s+(?:products|records)|nothing found)/i.test(plain)||/^[-=\s]+$/.test(plain)){emptyWeeks++;return;}if(!/^[A-Z]{4}\d{2}[ \t]+[A-Z]{4}/m.test(plain)&&warningTab&&plain.length<100&&!/error|denied|exception|failed/i.test(plain)){emptyWeeks++;return;}throw Error("Unrecognized archive response or product outside requested dates");}for(const r of records){if(seen.has(r.text))continue;seen.add(r.text);scanned++;if(!r.credits.length)unsigned++;if(pil.startsWith("AFD"))allAFDs.push(r);const hits=r.credits.filter(c=>(!section||c[0]===section)&&(!names.length||signatureMatch(c[1],names)));const scoped=section?r.bodies.filter(b=>b.name===section).map(b=>b.text).join("\n"):r.text;if(section&&!scoped&&!hits.length)continue;if((names.length||section)&&mode==="signature"&&!hits.length&&!(section&&!names.length&&scoped))continue;if(names.length&&mode==="text"&&!matchName(scoped,names))continue;if(keyword&&!scoped.toLowerCase().includes(keyword))continue;results.push({...r,matched:hits,sections:warningTab?(r.actions.join(", ")||"VTEC action unknown"):[...new Set(hits.map(c=>c[0]))].join(", ")||section});}}
+try{if(pasted){for(const pil of pils)ingest(pasted,from,to,pil);$("progress").value=100;}else for(const [pi,pil] of pils.entries())for(let a=from;a<to;a+=7*day){if(controller.signal.aborted)break;const b=Math.min(a+7*day,to),url=archiveUrl(pil,a,b);$("status").textContent="Retrieving "+pil+" • "+iso(a)+" to "+iso(b-day);try{const response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error("HTTP "+response.status);ingest(await response.text(),a,b,pil);}catch(err){if(controller.signal.aborted)break;failures.push(pil+" "+iso(a)+": "+err.message);if(err instanceof TypeError){$("archiveLink").href=archiveUrl(pil,from,to);$("fallback").hidden=false;break;}}$("progress").value=100*(pi+(b-from)/(to-from))/pils.length;}}
 catch(err){failures.push(err.message);}
-finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;const cleaned=dedup?dedupeAFDs(results,section,names,mode,keyword):{records:results,removed:0,sectionsRemoved:0};results=cleaned.records;results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(dedup?" "+cleaned.removed+" carried-over products hidden; "+cleaned.sectionsRemoved+" repeated sections removed.":"")+(failures.length?" Errors: "+failures.join(" | "):"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");}});
+finally{const cancelled=controller.signal.aborted;controller=null;$("go").disabled=false;$("cancel").disabled=true;const cleaned=dedup?dedupeAFDs(results,section,names,mode,keyword):{records:results,removed:0,sectionsRemoved:0};results=cleaned.records;if(!warningTab&&types[0]==="AFD"){ranking=buildRanking(allAFDs,section,keyword,dedup);renderRanking(names);}results.sort((a,b)=>b.issued.localeCompare(a.issued));render();$("scanned").textContent=scanned;$("unsigned").textContent=unsigned;$("status").textContent=(cancelled?"Cancelled — partial results. ":failures.length?"Incomplete search. ":"Search complete. ")+results.length+" matches from "+scanned+" products."+(dedup?" "+cleaned.removed+" carried-over products hidden; "+cleaned.sectionsRemoved+" repeated sections removed.":"")+(emptyWeeks?" "+emptyWeeks+" empty archive windows.":"")+(failures.length?" "+failures.length+" archive windows need review.":"")+(names.length&&mode==="signature"&&!warningTab&&types[0]!=="AFD"?" Signature matching is designed for AFDs.":"");$("errorDetails").hidden=!failures.length;$("errorList").textContent=failures.join("\n");}});
 $("cancel").onclick=()=>controller?.abort();
 function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $("json").onclick=()=>download(JSON.stringify(results,null,2),"nws_products.json","application/json");
